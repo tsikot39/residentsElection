@@ -1,0 +1,177 @@
+// This is your Prisma schema file
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  // Note: Prisma 7 will require moving connection URLs to prisma.config.ts
+  // This is compatible with Prisma 6.x
+}
+
+enum Role {
+  VOTER
+  CANDIDATE
+  ADMIN
+}
+
+enum ElectionStatus {
+  UPCOMING
+  ACTIVE
+  COMPLETED
+}
+
+enum VotingType {
+  STANDARD        // One vote per position
+  RANKED_CHOICE   // Rank candidates 1, 2, 3
+  APPROVAL        // Vote for multiple candidates
+}
+
+model User {
+  id                    String    @id @default(cuid())
+  email                 String    @unique
+  password              String
+  name                  String
+  role                  Role      @default(VOTER)
+  department            String?
+  yearOfResidency       Int?
+  emailVerified         Boolean   @default(false)
+  emailVerificationToken String?  @unique
+  passwordResetToken    String?   @unique
+  passwordResetExpires  DateTime?
+  twoFactorEnabled      Boolean   @default(false)
+  twoFactorSecret       String?
+  backupCodes           String[]  @default([])
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  // Relations - one user can be candidate in multiple elections
+  candidates      Candidate[]
+  votes           Vote[]
+  rankedVotes     RankedVote[]
+  auditLogs       AuditLog[]
+
+  @@map("users")
+}
+
+model Candidate {
+  id              String   @id @default(cuid())
+  userId          String
+  electionId      String
+  position        String
+  manifesto       String   @db.Text
+  photoUrl        String?
+  videoUrl        String?  // YouTube/Vimeo embed URL
+  socialLinks     Json?    // { twitter: "", linkedin: "", website: "" }
+  campaignPdfUrl  String?  // Link to campaign manifesto PDF
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  user     User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  election Election       @relation(fields: [electionId], references: [id], onDelete: Cascade)
+  votes    Vote[]
+  qas      CandidateQA[]  // Q&A responses
+
+  // A user can be candidate in multiple elections but only once per election-position combo
+  @@unique([userId, electionId, position])
+  @@map("candidates")
+}
+
+model Election {
+  id               String         @id @default(cuid())
+  title            String
+  description      String         @db.Text
+  startDate        DateTime
+  endDate          DateTime
+  status           ElectionStatus @default(UPCOMING)
+  positions        String[]       @default([])
+  votingType       VotingType     @default(STANDARD)
+  maxRankings      Int            @default(3) // For ranked-choice: how many rankings allowed
+  eligibilityRules Json?          // { departments: [], years: [], customRules: [] }
+  allowRunoff      Boolean        @default(false)
+  runoffThreshold  Float          @default(0.5) // 50% to avoid runoff
+  templateId       String?        // If created from template
+  isTemplate       Boolean        @default(false)
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  // Relations
+  candidates Candidate[]
+  votes      Vote[]
+  rankedVotes RankedVote[]
+
+  @@map("elections")
+}
+
+model Vote {
+  id               String   @id @default(cuid())
+  electionId       String
+  voterId          String
+  candidateId      String
+  position         String
+  verificationCode String   @unique
+  createdAt        DateTime @default(now())
+
+  // Relations
+  election  Election  @relation(fields: [electionId], references: [id], onDelete: Cascade)
+  voter     User      @relation(fields: [voterId], references: [id], onDelete: Cascade)
+  candidate Candidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+
+  // Ensure one vote per user per election per position
+  @@unique([electionId, voterId, position])
+  @@map("votes")
+}
+
+// Ranked-choice voting ballots
+model RankedVote {
+  id               String   @id @default(cuid())
+  electionId       String
+  voterId          String
+  position         String
+  rankings         Json     // [{ candidateId: "xxx", rank: 1 }, { candidateId: "yyy", rank: 2 }]
+  verificationCode String   @unique
+  createdAt        DateTime @default(now())
+
+  // Relations
+  election Election @relation(fields: [electionId], references: [id], onDelete: Cascade)
+  voter    User     @relation(fields: [voterId], references: [id])
+
+  // Ensure one ranked ballot per user per election per position
+  @@unique([electionId, voterId, position])
+  @@map("ranked_votes")
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  userId      String
+  action      String
+  entity      String
+  entityId    String?
+  changes     String?  @db.Text
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime @default(now())
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("audit_logs")
+}
+
+model CandidateQA {
+  id          String   @id @default(cuid())
+  candidateId String
+  question    String   @db.Text
+  answer      String   @db.Text
+  askedBy     String?  // Optional: name of person who asked
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  candidate Candidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+
+  @@map("candidate_qas")
+}
